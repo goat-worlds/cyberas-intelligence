@@ -9,7 +9,10 @@ import jakarta.inject.Inject;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.NoResultException;
 import jakarta.transaction.Transactional;
+import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
+
+import com.cyberas.security.PasswordHasher;
 
 import javax.crypto.SecretKey;
 import java.nio.charset.StandardCharsets;
@@ -23,8 +26,14 @@ public class AuthService {
     @Inject
     EntityManager em;
 
+    @Inject
+    PasswordHasher passwordHasher;
+
+    /** Signing secret, provided by CYBERAS_JWT_SECRET. Must be at least 32 characters. */
+    @ConfigProperty(name = "cyberas.jwt.secret")
+    String jwtSecret;
+
     private static final Logger LOG = Logger.getLogger(AuthService.class);
-    private static final String SECRET_KEY = "cyberas-secret-key-2026-minimum-32-chars-long-secret";
 
     @Transactional
     public User createUser(String email, String password, String role) {
@@ -94,8 +103,18 @@ public class AuthService {
         }
     }
 
+    public User findByEmail(String email) {
+        try {
+            return em.createQuery("SELECT u FROM User u WHERE u.email = :email", User.class)
+                    .setParameter("email", email)
+                    .getSingleResult();
+        } catch (NoResultException e) {
+            return null;
+        }
+    }
+
     public String generateToken(String email) {
-        SecretKey key = Keys.hmacShaKeyFor(SECRET_KEY.getBytes(StandardCharsets.UTF_8));
+        SecretKey key = signingKey();
         Date now = new Date();
         Date expiryDate = new Date(now.getTime() + 86400000); // 24 hours
 
@@ -112,7 +131,7 @@ public class AuthService {
             token = token.substring(7);
         }
 
-        SecretKey key = Keys.hmacShaKeyFor(SECRET_KEY.getBytes(StandardCharsets.UTF_8));
+        SecretKey key = signingKey();
         return Jwts.parserBuilder()
                 .setSigningKey(key)
                 .build()
@@ -132,12 +151,18 @@ public class AuthService {
         }
     }
 
+    private SecretKey signingKey() {
+        if (jwtSecret == null || jwtSecret.getBytes(StandardCharsets.UTF_8).length < 32) {
+            throw new IllegalStateException("CYBERAS_JWT_SECRET must be set and at least 32 characters long");
+        }
+        return Keys.hmacShaKeyFor(jwtSecret.getBytes(StandardCharsets.UTF_8));
+    }
+
     private String hashPassword(String password) {
-        // In production, use bcrypt or argon2
-        return password; // Simplified for demo
+        return passwordHasher.hash(password);
     }
 
     private boolean checkPassword(String password, String hash) {
-        return password.equals(hash); // Simplified for demo
+        return passwordHasher.verify(password, hash);
     }
 }
